@@ -10,4 +10,6 @@ swiftc -module-cache-path "$cache" -parse-as-library LocalAdvisor.swift tests/Ad
 "$tmp/advisor"
 swiftc -module-cache-path "$cache" -parse-as-library -D PREVIEW History.swift Domain.swift Supervision.swift LocalAdvisor.swift tests/Preview.swift tests/AppTests.swift -o "$tmp/appchecks"
 "$tmp/appchecks"
-if [ "${1:-}" = "--smoke" ]; then "$tmp/advisor" --smoke; fi
+case "${1:-}" in
+    --smoke|--smoke-manual) "$tmp/advisor" "$1" ;;
+esac

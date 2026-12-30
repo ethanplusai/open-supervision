@@ -425,18 +425,24 @@ struct Sources: View {
                     }
                 }.sheen()
                 VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Text("Local model").font(.system(size: 16, weight: .semibold))
+                        Spacer()
+                        if model.checkingModels { ProgressView().controlSize(.small) }
+                        ModelPicker()
+                    }
+                    Text(modelStatus).fixedSize(horizontal: false, vertical: true)
+                    Divider()
                     Toggle(
                         "Explain new flags with a local model",
                         isOn: Binding(get: { model.autoExplain }, set: { model.setExplanations($0) })
                     )
                     .toggleStyle(.switch).controlSize(.small).font(.system(size: 14, weight: .medium)).tint(.teal)
-                    Text(
-                        model.modelName.map {
-                            "\($0) through Ollama. Automatic explanations use extra memory and battery. History scans never trigger automatic model reviews."
-                        }
-                            ?? "Using rule-based summaries. If a supported Ollama model is available, Open Supervision chooses one that fits this Mac. No downloads."
-                    )
-                    Button("Check local models") { model.refreshModel() }
+                    .disabled(model.modelChoice == .rules && !model.autoExplain)
+                    Text(model.modelChoice == .rules
+                        ? "Automatic explanations are paused in Rules only."
+                        : "Only recent flags get automatic explanations. This uses extra memory and battery.")
+                        .foregroundStyle(Color.faint)
                     if let error = model.explainError { Text(error).foregroundStyle(Color.amber) }
                 }.font(.system(size: 13)).foregroundStyle(Color.pearl).lineSpacing(2)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(19).sheen()
@@ -457,6 +463,30 @@ struct Sources: View {
                 .frame(maxWidth: .infinity).padding(.horizontal, 28)
         }
     }
+    private var modelStatus: String {
+        if model.modelChoice == .rules {
+            return "Monitoring and summaries use rules. Choose Refresh local models in the menu to check Ollama."
+        }
+        if let selected = model.activeModel {
+            if model.modelChoice == .automatic {
+                return "Using \(selected.label) for chat and explanations. Choose another installed model at any time."
+            }
+            if selected.size > LocalAdvisor.localMemory / 2 {
+                return "This model may strain available memory. Choose a smaller model if replies are slow."
+            }
+            return "Chat and explanations use this model on your Mac. If it’s unavailable, you’ll get a rule-based summary."
+        }
+        if model.checkingModels { return "Checking installed models on this Mac…" }
+        if model.ollamaUnavailable { return "Using rules. Start Ollama on this Mac, then refresh local models." }
+        if case .installed = model.modelChoice {
+            return "The saved model changed or is missing. Using rules until you reselect it or choose another model."
+        }
+        if model.installedModels.isEmpty {
+            return "Using rules. No local Ollama chat models were found. Nothing is downloaded automatically."
+        }
+        return "Using rules. No recommended build fits this Mac. You can choose an installed model manually."
+    }
+
     func description(_ source: Source) -> String {
         if !source.available {
             return source.name == "Grok Build"

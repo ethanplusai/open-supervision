@@ -167,7 +167,7 @@ extension Report {
         let summary =
             "\(actions.formatted()) tool calls across \(sessions.formatted()) sessions. \(flagCount.formatted()) flagged."
         let examples = hits.prefix(3).map { "\($0.source) · \($0.project) · \($0.title) (\($0.outcome))" }
-        return "No compatible local model replied. Here’s a rule-based summary.\n\(summary)\n"
+        return "\(summary)\n"
             + (examples.isEmpty ? "No matching examples in this view." : examples.joined(separator: "\n"))
     }
 }

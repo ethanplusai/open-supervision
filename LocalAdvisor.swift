@@ -1,6 +1,6 @@
 import Foundation
 
-/// Local explanations are optional. Only a known model already on this Mac can receive a question.
+/// Automatic uses known builds. An explicit choice pins an installed tag to its current digest.
 enum LocalAdvisor {
     struct Model {
         let tag: String
@@ -8,6 +8,31 @@ enum LocalAdvisor {
         let digest: String
         let minimumGiB: UInt64
     }
+
+    enum Choice: Hashable, Codable {
+        case automatic
+        case rules
+        case installed(tag: String, digest: String)
+    }
+
+    struct Installed: Equatable {
+        let tag: String
+        let digest: String
+        let size: UInt64
+        var choice: Choice { .installed(tag: tag, digest: digest) }
+        var label: String {
+            supported.first { $0.tag == tag && $0.digest == digest }?.label ?? tag
+        }
+        // Require Ollama to reject a remote alias, even if the tag changed after discovery.
+        var localName: String { tag + ":local" }
+    }
+
+    struct Answer {
+        let model: Installed
+        let text: String
+    }
+
+    typealias Fetch = (Endpoint, Data?) async throws -> Data
 
     // Listed in preference order. Leave room for the OS, context and other apps.
     static let supported: [Model] = [
@@ -31,7 +56,7 @@ enum LocalAdvisor {
             digest: "4ca41655e80ee494d564982eb1480e01af4ca817575c149b54f4c2aa0d225cc8", minimumGiB: 8),
     ]
 
-    private static var localMemory: UInt64 {
+    static var localMemory: UInt64 {
         #if os(macOS) && arch(arm64)
             return ProcessInfo.processInfo.physicalMemory
         #else
@@ -58,8 +83,9 @@ enum LocalAdvisor {
         var errorDescription: String? {
             switch self {
             case .unavailable: "Can’t reach Ollama on this Mac. Open Ollama and try again."
-            case .unverified: "No verified local model fits this Mac. Your question stayed in the app."
-            case .tooLarge: "Too much context for the local model. Try a shorter question or select fewer events."
+            case .unverified: "Couldn’t verify the selected model. Check your local models in Agents."
+            case .tooLarge:
+                "Too much context for the local model. Try a shorter question or select fewer events."
             case .empty: "Enter a question about your activity."
             case .timeout: "The local model took too long to respond. Try again in a moment."
             case .invalidReply: "The local model didn’t return a complete answer. Try again."
@@ -67,21 +93,35 @@ enum LocalAdvisor {
         }
     }
 
-    /// Checks installed models without loading any weights or sending activity.
-    static func availableModel() async -> String? {
-        let memory = localMemory
-        guard memory >= 8 << 30 else { return nil }
+    /// Metadata requests never include questions, chat history or session data.
+    static func discover() async throws -> [Installed] {
         let session = makeSession()
         defer { session.invalidateAndCancel() }
-        guard let data = try? await request(.tags, nil, session: session) else { return nil }
-        return select(from: data, memory: memory)?.label
+        return try await discover { endpoint, body in
+            try await request(endpoint, body, session: session)
+        }
     }
 
-    static func answer(question: String, history: [(Bool, String)], evidence: String) async throws -> String {
+    static func discover(fetch: Fetch) async throws -> [Installed] {
+        let entries = candidates(from: try await fetch(.tags, nil))
+        var models: [Installed] = []
+        for entry in entries {
+            try Task.checkCancellation()
+            if (try? await verify(entry, fetch: fetch)) == true { models.append(entry) }
+        }
+        try Task.checkCancellation()
+        return models.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+    }
+
+    static func answer(
+        question: String, history: [(Bool, String)], evidence: String, choice: Choice = .automatic
+    ) async throws -> Answer {
         let session = makeSession()
         defer { session.invalidateAndCancel() }
         do {
-            return try await ask(question: question, history: history, evidence: evidence, memory: localMemory) {
+            return try await ask(
+                question: question, history: history, evidence: evidence, memory: localMemory, choice: choice
+            ) {
                 endpoint, body in
                 try await request(endpoint, body, session: session)
             }
@@ -95,14 +135,14 @@ enum LocalAdvisor {
 
     private static func request(_ endpoint: Endpoint, _ body: Data?, session: URLSession) async throws -> Data {
         var request = URLRequest(url: endpoint.url)
-        request.timeoutInterval = endpoint == .tags ? 5 : 90
+        request.timeoutInterval = endpoint == .chat ? 90 : 5
         if let body {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
         let (bytes, response) = try await session.bytes(for: request)
-        let failure: Failure = endpoint == .tags ? .unverified : .invalidReply
+        let failure: Failure = endpoint == .chat ? .invalidReply : .unverified
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
             http.url == request.url, http.expectedContentLength <= 2_000_000
         else { throw failure }
@@ -115,7 +155,7 @@ enum LocalAdvisor {
     }
 
     enum Endpoint: String {
-        case tags, chat
+        case tags, show, chat
         var url: URL { URL(string: "http://127.0.0.1:11434/api/\(rawValue)")! }
     }
 
@@ -144,29 +184,77 @@ enum LocalAdvisor {
         return URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
-    /// A duplicate, alias, changed digest or cloud marker disqualifies that tag.
-    static func select(from data: Data, memory: UInt64) -> Model? {
-        guard let tags = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let installed = tags["models"] as? [[String: Any]]
-        else { return nil }
-        return supported.first { candidate in
-            guard memory >> 30 >= candidate.minimumGiB else { return false }
-            let matches = installed.filter {
-                $0["name"] as? String == candidate.tag || $0["model"] as? String == candidate.tag
+    private static func localMetadata(_ row: [String: Any]) -> Bool {
+        for key in ["remote_host", "remote_model", "cloud", "remote"] {
+            if let value = row[key], !(value is NSNull), value as? Bool != false, value as? String != "" {
+                return false
             }
-            guard matches.count == 1, let model = matches.first,
-                model["name"] as? String == candidate.tag, model["model"] as? String == candidate.tag,
-                model["digest"] as? String == candidate.digest,
-                let size = model["size"] as? UInt64, size > 1, size <= memory / 2,
-                (model["capabilities"] as? [String])?.contains("completion") == true
-            else { return false }
-            for key in ["remote_host", "remote_model", "cloud", "remote"] {
-                if let value = model[key], !(value is NSNull), value as? Bool != false, value as? String != "" {
-                    return false
+        }
+        return true
+    }
+
+    /// Keep distinct aliases, but reject conflicting identities for the same name.
+    static func candidates(from data: Data) -> [Installed] {
+        guard let tags = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let rows = tags["models"] as? [[String: Any]]
+        else { return [] }
+        var names = Set<String>()
+        var duplicates = Set<String>()
+        for row in rows {
+            let keys = Set(["name", "model"].compactMap { (row[$0] as? String)?.lowercased() })
+            for name in keys where !names.insert(name).inserted { duplicates.insert(name) }
+        }
+        return rows.compactMap { row in
+            guard let tag = row["name"] as? String, tag == row["model"] as? String,
+                !duplicates.contains(tag.lowercased()), validTag(tag), localMetadata(row),
+                let digest = row["digest"] as? String, digest.utf8.count == 64,
+                digest.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+                let size = row["size"] as? UInt64, size > 1
+            else { return nil }
+            // Some Ollama versions report capabilities only on /show.
+            if row["capabilities"] != nil && (row["capabilities"] as? [String])?.contains("completion") != true
+            {
+                return nil
+            }
+            return Installed(tag: tag, digest: digest, size: size)
+        }
+    }
+
+    private static func validTag(_ tag: String) -> Bool {
+        let lower = tag.lowercased()
+        guard tag.utf8.count <= 1024, !lower.hasSuffix(":cloud"), !lower.hasSuffix("-cloud"),
+            !lower.hasSuffix(":local")
+        else { return false }
+        // Registry names may include a port. A source selector must never be nested.
+        return tag.range(
+            of:
+                #"\A(?:[a-zA-Z0-9_][a-zA-Z0-9._-]*:[0-9]+/)?(?:[a-zA-Z0-9_][a-zA-Z0-9._-]*/)*[a-zA-Z0-9_][a-zA-Z0-9._-]*(?::[a-zA-Z0-9_][a-zA-Z0-9._-]*)?\z"#,
+            options: .regularExpression) != nil
+    }
+
+    static func resolve(_ choice: Choice, in models: [Installed], memory: UInt64 = localMemory) -> Installed? {
+        switch choice {
+        case .rules: return nil
+        case .installed: return models.first { $0.choice == choice }
+        case .automatic:
+            for pin in supported where memory >> 30 >= pin.minimumGiB {
+                if let match = models.first(where: {
+                    $0.tag == pin.tag && $0.digest == pin.digest && $0.size <= memory / 2
+                }) {
+                    return match
                 }
             }
-            return true
+            return nil
         }
+    }
+
+    private static func verify(_ entry: Installed, fetch: Fetch) async throws -> Bool {
+        let body = try JSONSerialization.data(withJSONObject: ["model": entry.localName])
+        let data = try await fetch(.show, body)
+        guard let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            localMetadata(info), (info["capabilities"] as? [String])?.contains("completion") == true
+        else { return false }
+        return true
     }
 
     private struct Reply: Decodable {
@@ -183,15 +271,28 @@ enum LocalAdvisor {
     // The transport seam lets tests exercise the full request sequence without a server.
     static func ask(
         question: String, history: [(Bool, String)], evidence: String, memory: UInt64,
-        fetch: (Endpoint, Data?) async throws -> Data
-    ) async throws -> String {
+        choice: Choice = .automatic, fetch: Fetch
+    ) async throws -> Answer {
         try Task.checkCancellation()
         let prompt = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty else { throw Failure.empty }
         guard prompt.utf8.count <= 4_096, evidence.utf8.count <= 16_384 else { throw Failure.tooLarge }
-        guard memory >= 8 << 30,
-            let chosen = select(from: try await fetch(.tags, nil), memory: memory)
+        guard choice != .rules, memory > 0, choice != .automatic || memory >= 8 << 30
         else { throw Failure.unverified }
+        var options = candidates(from: try await fetch(.tags, nil))
+        try Task.checkCancellation()
+        // Re-read the selected tag and its local-only capabilities immediately before each prompt.
+        // An unavailable manual choice never authorizes a different model.
+        let chosen: Installed
+        while true {
+            guard let model = resolve(choice, in: options, memory: memory) else { throw Failure.unverified }
+            if (try? await verify(model, fetch: fetch)) == true {
+                chosen = model
+                break
+            }
+            try Task.checkCancellation()
+            options.removeAll { $0 == model }
+        }
         try Task.checkCancellation()
 
         var prior: [[String: String]] = []
@@ -209,7 +310,7 @@ enum LocalAdvisor {
             decoding: try JSONSerialization.data(withJSONObject: context, options: [.sortedKeys]),
             as: UTF8.self)
         let body: [String: Any] = [
-            "model": chosen.tag, "stream": false, "think": false, "keep_alive": "30s",
+            "model": chosen.localName, "stream": false, "think": false, "keep_alive": "30s",
             "options": [
                 "temperature": 0.1, "num_predict": 256, "num_ctx": content.utf8.count <= 6_000 ? 4096 : 8192,
             ],
@@ -218,11 +319,14 @@ enum LocalAdvisor {
         let data = try await fetch(.chat, JSONSerialization.data(withJSONObject: body))
         try Task.checkCancellation()
         guard let reply = try? JSONDecoder().decode(Reply.self, from: data),
-            reply.model == chosen.tag, reply.done, reply.done_reason == nil || reply.done_reason == "stop",
+            reply.model == chosen.localName, reply.done,
+            reply.done_reason == nil || reply.done_reason == "stop",
             reply.message.role == "assistant"
         else { throw Failure.invalidReply }
         let text = reply.message.content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.utf8.count <= 8_192 else { throw Failure.invalidReply }
-        return text
+        guard !text.isEmpty, text.utf8.count <= 8_192, !text.contains(content),
+            !text.contains(instructions)
+        else { throw Failure.invalidReply }
+        return Answer(model: chosen, text: text)
     }
 }
