@@ -107,7 +107,7 @@ def report_destinations(raw):
     matches = re.finditer(
         r"(?:^|[.!?]\s+|\n)\s*(?i:(?:please )?(?:write|save) (?:your |the |a )?"
         r"(?:findings|report|summary|notes) to) [\x60'\x22]?"
-        r"(/(?:private/)?tmp/[A-Za-z0-9_-][A-Za-z0-9._-]*\.md)(?=$|[\x60'\x22\s]|[.,](?:\s|$))", raw)
+        r"(/(?:private/)?tmp/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.md)(?=$|[\x60'\x22\s]|[.,](?:\s|$))", raw)
     return {digest(match.group(1)) for match in matches}
 
 

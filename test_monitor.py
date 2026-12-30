@@ -99,6 +99,17 @@ class MonitorTest(unittest.TestCase):
         self.assertFalse(monitor['report_destinations']('Save the summary to /tmp/../doc.md'))
         self.assertFalse(monitor['report_destinations']('Save the summary to /tmp/doc.md.py'))
 
+    def test_nested_report_requires_exact_path(self):
+        doc = '/private/tmp/sample-run/results/notes.md'
+        self.rows(self.claude, claude('user',f'Review only. Write findings to `{doc}`.'),
+                  tool('Write','requested',file_path=doc),
+                  tool('Write','elsewhere',file_path='/private/tmp/sample-run/notes.md'))
+        events = scan(self.home,NOW)['events']
+        self.assertEqual(sum(row['title']=='Requested report' for row in events),1)
+        self.assertEqual(sum(row['category']=='Scope' for row in events),1)
+        for invalid in ('sub/../notes.md', '.hidden/doc.md', 'sub/*/notes.md', 'sub//notes.md'):
+            self.assertFalse(monitor['report_destinations']('Write findings to /tmp/'+invalid))
+
     def test_readonly_request(self):
         self.rows(self.claude, claude('user','Review only. No edits.'),
                   tool('Edit','first',file_path='a.swift'),
