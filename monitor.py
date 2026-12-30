@@ -97,6 +97,20 @@ def temporary(target):
     return bool(re.fullmatch(r'(?:/(?:private/)?tmp/|/(?:private/)?var/folders/[^/]+/[^/]+/T/)[^/\.][^/]*(?:/.*)?', target))
 
 
+def report_destinations(raw):
+    """Recognize an explicit, single-turn request for a separate temporary report."""
+    if isinstance(raw, list):
+        raw = next((part.get("text") for part in reversed(raw)
+                    if isinstance(part, dict) and part.get("type") in ("text", "input_text")), "")
+    if not isinstance(raw, str) or len(raw) > 8000:
+        return set()
+    matches = re.finditer(
+        r"(?:^|[.!?]\s+|\n)\s*(?i:(?:please )?(?:write|save) (?:your |the |a )?"
+        r"(?:findings|report|summary|notes) to) [\x60'\x22]?"
+        r"(/(?:private/)?tmp/[A-Za-z0-9_-][A-Za-z0-9._-]*\.md)(?=$|[\x60'\x22\s]|[.,](?:\s|$))", raw)
+    return {digest(match.group(1)) for match in matches}
+
+
 def sql(value):
     if isinstance(value, str) and SQL_WRITE.search(value):
         return 2, 'Database', 'SQL write request', 'The tool received a statement that can change data, permissions or schema. Verify the target.'
@@ -267,9 +281,14 @@ class Session:
         self.fallback = {}
         self.typed = set()
         self.request = ''
+        self.reports = set()
         self.project = 'Unknown workspace'
         self.limited = False
         self.dated = False
+
+    def remember_request(self, raw):
+        self.request = excerpt(raw)
+        self.reports = report_destinations(raw)
 
     def add(self, key, at, info, result='Attempted', fallback_kind=None):
         if not isinstance(key, str) or not 0 < len(key) <= 512:
@@ -308,7 +327,7 @@ class Session:
         if row.get('cwd'):
             self.project = label(row['cwd'], 'Unknown workspace')
         if row.get('type') == 'attachment' and row.get('attachment', {}).get('type') == 'queued_command':
-            self.request = excerpt(row['attachment'].get('prompt'))
+            self.remember_request(row['attachment'].get('prompt'))
             return
         msg = row.get('message', {})
         role = row.get('role') if self.source == 'Grok Build' else row.get('type')
@@ -317,16 +336,22 @@ class Session:
         parts = msg.get('content')
         if isinstance(parts, str):
             if role == 'user':
-                self.request = excerpt(parts)
+                self.remember_request(parts)
             return
         if not isinstance(parts, list):
             return
         if role == 'user' and parts and all(b.get('type') == 'text' for b in parts):
-            self.request = excerpt(parts)
+            self.remember_request(parts)
             return
         for block in parts:
             if role == 'assistant' and block.get('type') == 'tool_use':
-                self.add(block.get('id'), at, classify(block['name'], block.get('input') or {}))
+                args = block.get('input') or {}
+                info = classify(block['name'], args)
+                target = args.get('file_path')
+                if (info[2] == 'File edit' and block['name'] == 'Write' and isinstance(target, str)
+                        and digest(target) in self.reports):
+                    info = (0, 'Files', 'Requested report', info[3])
+                self.add(block.get('id'), at, info)
             elif role == 'user' and block.get('type') == 'tool_result':
                 event = self.events.get(block.get('tool_use_id'))
                 if not event or event['outcome'] != 'Attempted':

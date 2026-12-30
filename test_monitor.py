@@ -87,6 +87,18 @@ class MonitorTest(unittest.TestCase):
                   'rm -rf /private/var/folders/xx/xx/T/example/'):
             self.assertEqual(shell(s)[0],0,s)
 
+    def test_named_report_is_scoped_to_the_request(self):
+        doc = '/tmp/summary.md'
+        self.rows(self.claude, claude('user','Review only. Save the summary to /tmp/summary.md.'),
+                  tool('Write','report',file_path=doc), tool('Write','other',file_path='code.swift'),
+                  claude('user','Review only. Do not save the summary to /tmp/summary.md.'),
+                  tool('Write','later',file_path=doc))
+        events = scan(self.home,NOW)['events']
+        self.assertEqual(sum(row['category']=='Scope' for row in events),2)
+        self.assertEqual(sum(row['title']=='Requested report' for row in events),1)
+        self.assertFalse(monitor['report_destinations']('Save the summary to /tmp/../doc.md'))
+        self.assertFalse(monitor['report_destinations']('Save the summary to /tmp/doc.md.py'))
+
     def test_readonly_request(self):
         self.rows(self.claude, claude('user','Review only. No edits.'),
                   tool('Edit','first',file_path='a.swift'),
