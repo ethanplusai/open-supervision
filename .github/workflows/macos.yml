@@ -1,0 +1,19 @@
+name: macOS
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run offline tests
+        run: sh test.sh
+      - name: Build and verify the application
+        run: sh build.sh "$RUNNER_TEMP/Open Supervision.app"

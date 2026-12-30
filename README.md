@@ -26,13 +26,11 @@ You asked for a new title field. Your coding agent edited the form, updated the 
 
 ## Build for Mac
 
-The [macOS source](https://github.com/ethanplusai/open-supervision/tree/feat/macos-app) is available for review on the feature branch.
-
 **Apple silicon · macOS 26 or later · Xcode 26 with command line tools**<br>
 The reader uses the developer tools’ Python 3. No Python packages or JavaScript dependencies are required. A local `zstd` installation adds support for compressed Codex archives.
 
 ```sh
-git clone --branch feat/macos-app https://github.com/ethanplusai/open-supervision.git
+git clone https://github.com/ethanplusai/open-supervision.git
 cd open-supervision
 sh test.sh
 sh build.sh "$HOME/Applications/Open Supervision.app"
@@ -82,7 +80,7 @@ Severity estimates **potential impact**. A flag by itself says nothing about aut
 | Medium | Instruction files, migration files, release configuration, edits after a review-only request | Whether the request covered this change and future behavior |
 | Routine | Inspections, builds, ordinary edits and other recognized tool calls | Context around an action you’re investigating |
 
-Rules run locally and can be inspected in [monitor.py](https://github.com/ethanplusai/open-supervision/blob/feat/macos-app/monitor.py). They recognize specific tool and command patterns. An unfamiliar wrapper, script or unlogged change can go undetected. Routine actions can still contain mistakes. A tool reporting success is not independent verification of its effects.
+Rules run locally and can be inspected in [monitor.py](monitor.py). They recognize specific tool and command patterns. An unfamiliar wrapper, script or unlogged change can go undetected. Routine actions can still contain mistakes. A tool reporting success is not independent verification of its effects.
 
 ## Coverage
 
@@ -94,7 +92,7 @@ Rules run locally and can be inspected in [monitor.py](https://github.com/ethanp
 
 **Recent** checks about every 30 seconds while awake. It samples the last 2 MiB of up to 48 recently modified logs from the last day. A poll returns up to 200 flagged and 600 routine actions. Previously observed flags can remain in memory until they age out. The app reuses unchanged samples for up to two minutes.
 
-**History** reads supported log files beyond the recent window. It reuses unchanged local summaries and pages through the results. Session logs checked and sessions containing recognized actions are different counts. The gap count includes partial logs, oversized records, undated events and unreadable files. See [history.py](https://github.com/ethanplusai/open-supervision/blob/feat/macos-app/history.py) for storage and record limits. The app cannot inspect activity that was never recorded.
+**History** reads supported log files beyond the recent window. It reuses unchanged local summaries and pages through the results. Session logs checked and sessions containing recognized actions are different counts. The gap count includes partial logs, oversized records, undated events and unreadable files. See [history.py](history.py) for storage and record limits. The app cannot inspect activity that was never recorded.
 
 ## Privacy
 
@@ -113,7 +111,7 @@ The monitor, history, filters and rule-based summaries work without a model. For
 | 12 GB | Qwen3 8B |
 | 16 GB | Gemma 4 12B, Qwen3.5 9B |
 
-These are selection thresholds, not performance guarantees. Only the exact builds in [LocalAdvisor.swift](https://github.com/ethanplusai/open-supervision/blob/feat/macos-app/LocalAdvisor.swift) are accepted. If no compatible model answers, the app shows a rule-based summary. Automatic explanations are optional and off by default. They apply to recent flags. Historical scans do not automatically send the entire index to a model.
+These are selection thresholds, not performance guarantees. Only the exact builds in [LocalAdvisor.swift](LocalAdvisor.swift) are accepted. If no compatible model answers, the app shows a rule-based summary. Automatic explanations are optional and off by default. They apply to recent flags. Historical scans do not automatically send the entire index to a model.
 
 ## Contributing
 
