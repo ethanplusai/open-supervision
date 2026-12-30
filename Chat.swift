@@ -10,6 +10,7 @@ struct Conversation: View {
                 Lens(size: 106)
                 Text("Ask about your agents").font(.system(size: 28, weight: .medium)).tracking(-0.5)
                 Text("\(model.assistantLabel)  ·  On this Mac  ·  Read-only").foregroundStyle(Color.faint)
+                    .lineLimit(1).truncationMode(.middle)
                 if model.attached == nil {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 10) { suggestions }.fixedSize()

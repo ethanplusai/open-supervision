@@ -8,7 +8,12 @@ final class Supervision: ObservableObject {
     @Published var history = Report.empty
     @Published var progress: ScanProgress?
     @Published var historyError: String?
-    @Published var modelName: String?
+    @Published private(set) var modelChoice: LocalAdvisor.Choice
+    @Published private(set) var installedModels: [LocalAdvisor.Installed] = []
+    @Published private(set) var checkingModels = false
+    @Published private(set) var ollamaUnavailable = false
+    private var modelTask: Task<Void, Never>?
+    private let discoverModels: () async throws -> [LocalAdvisor.Installed]
     @Published var initialLevel = -1
     @Published var timelineKey = UUID()
     private var scanTask: Task<Void, Never>?
@@ -18,19 +23,55 @@ final class Supervision: ObservableObject {
     var overviewFlags: [Event] {
         let list = display.pending(reviewed)
         var types = Set<String>()
-        var chosen = list.filter { $0.level == list.first?.level && types.insert($0.title).inserted }.prefix(3).map
-        { $0 }
+        var chosen = list.filter { $0.level == list.first?.level && types.insert($0.title).inserted }.prefix(3)
+            .map { $0 }
         for event in list where chosen.count < 3 && !chosen.contains(event) { chosen.append(event) }
         return chosen
     }
     var highCount: Int { scope == .history ? history.highPending : pending.filter { $0.level == 2 }.count }
     var mediumCount: Int { scope == .history ? history.mediumPending : pending.filter { $0.level == 1 }.count }
     var pendingCount: Int { highCount + mediumCount }
-    var assistantLabel: String { modelName ?? "Local summary" }
-
-    func refreshModel() {
-        Task { modelName = await LocalAdvisor.availableModel() }
+    var activeModel: LocalAdvisor.Installed? {
+        LocalAdvisor.resolve(modelChoice, in: installedModels)
     }
+    var assistantLabel: String {
+        if let activeModel { return activeModel.label }
+        if modelChoice == .rules { return "Rules only" }
+        if checkingModels { return "Checking local models…" }
+        return "Rule-based summary"
+    }
+
+    func refreshModel(explicit: Bool = false) {
+        guard modelChoice != .rules || explicit else { return }
+        modelTask?.cancel()
+        checkingModels = true
+        modelTask = Task {
+            let list = try? await discoverModels()
+            guard !Task.isCancelled else { return }
+            installedModels = list ?? []
+            ollamaUnavailable = list == nil
+            checkingModels = false
+            modelTask = nil
+        }
+    }
+
+    func chooseModel(_ choice: LocalAdvisor.Choice) {
+        guard choice != modelChoice, !thinking else { return }
+        if case .installed = choice, !installedModels.contains(where: { $0.choice == choice }) { return }
+        stopExplanation()
+        notes.removeAll()
+        seen.removeAll()
+        modelChoice = choice
+        prefs.set(try? JSONEncoder().encode(choice), forKey: "localModelChoice")
+        if choice == .rules {
+            modelTask?.cancel()
+            modelTask = nil
+            checkingModels = false
+        } else {
+            refreshModel()
+        }
+    }
+
     func setScope(_ next: Scope) {
         scope = next
         selected = nil
@@ -52,7 +93,9 @@ final class Supervision: ObservableObject {
                     history = saved
                     if preferHistory && saved.indexed && page == .monitor { setScope(.history) }
                 } catch {
-                    if !Task.isCancelled { historyError = "Couldn’t read the history index. Try scanning again." }
+                    if !Task.isCancelled {
+                        historyError = "Couldn’t read the history index. Try scanning again."
+                    }
                 }
             }
         #endif
@@ -91,6 +134,7 @@ final class Supervision: ObservableObject {
     func shutDown() {
         stopScan()
         historyTask?.cancel()
+        modelTask?.cancel()
         timer?.invalidate()
         stopExplanation()
         stop()
@@ -120,8 +164,17 @@ final class Supervision: ObservableObject {
     private var generation = 0
     private let prefs: UserDefaults
 
-    init(prefs: UserDefaults = .standard) {
+    init(
+        prefs: UserDefaults = .standard,
+        discoverModels: @escaping () async throws -> [LocalAdvisor.Installed] = LocalAdvisor.discover
+    ) {
         self.prefs = prefs
+        self.discoverModels = discoverModels
+        if let data = prefs.data(forKey: "localModelChoice") {
+            modelChoice = (try? JSONDecoder().decode(LocalAdvisor.Choice.self, from: data)) ?? .rules
+        } else {
+            modelChoice = .automatic
+        }
         paused = prefs.bool(forKey: "paused")
         autoExplain = prefs.bool(forKey: "explain")
         reviewed = Set(prefs.stringArray(forKey: "reviewed") ?? [])
@@ -243,6 +296,7 @@ final class Supervision: ObservableObject {
         }
         stopExplanation()
         let history = lines.suffix(8).map { ($0.user, $0.body) }
+        let choice = modelChoice
         let record = attached
         let base = display
         let stamp = scope == .recent ? checked : indexDate
@@ -259,14 +313,18 @@ final class Supervision: ObservableObject {
             }
             guard !Task.isCancelled else { return }
             let context = snapshot.context(for: record, question: question, reviewed: markers, checked: stamp)
-            do {
-                let answer = try await LocalAdvisor.answer(question: question, history: history, evidence: context)
-                guard !Task.isCancelled else { return }
-                lines.append(Line(user: false, body: answer, context: record, label: modelName ?? "Local model"))
-            } catch {
-                guard !Task.isCancelled else { return }
-                let brief = snapshot.offlineAnswer(question, event: record, reviewed: reviewed)
-                lines.append(Line(user: false, body: brief, context: record, label: "Rule-based summary"))
+            var reply: LocalAdvisor.Answer?
+            if choice != .rules {
+                reply = try? await LocalAdvisor.answer(
+                    question: question, history: history, evidence: context, choice: choice)
+            }
+            guard !Task.isCancelled else { return }
+            if let reply {
+                lines.append(Line(user: false, body: reply.text, context: record, label: reply.model.label))
+            } else {
+                let brief = snapshot.offlineAnswer(question, event: record, reviewed: markers)
+                let label = choice == .rules ? "Rule-based summary" : "Model unavailable · Rule-based summary"
+                lines.append(Line(user: false, body: brief, context: record, label: label))
                 refreshModel()
             }
             thinking = false
@@ -317,7 +375,7 @@ final class Supervision: ObservableObject {
 
     // At most one pass per poll. An explicit question always takes priority.
     private func nextExplanation() {
-        guard !paused, !thinking, explaining == nil, autoExplain,
+        guard !paused, !thinking, explaining == nil, autoExplain, modelChoice != .rules,
             let event = pending.first(where: { !seen.contains($0.reviewKey) && notes[$0.reviewKey] == nil })
         else { return }
         let key = event.reviewKey
@@ -326,11 +384,13 @@ final class Supervision: ObservableObject {
         let context = report.context(for: event, question: prompt, reviewed: reviewed, checked: checked)
         explaining = key
         seen.insert(key)
+        let choice = modelChoice
         noteTask = Task {
             do {
-                let reply = try await LocalAdvisor.answer(question: prompt, history: [], evidence: context)
+                let reply = try await LocalAdvisor.answer(
+                    question: prompt, history: [], evidence: context, choice: choice)
                 guard !Task.isCancelled else { return }
-                notes[key] = reply
+                notes[key] = reply.text
                 explainError = nil
             } catch {
                 guard !Task.isCancelled else { return }

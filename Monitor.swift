@@ -109,6 +109,7 @@ struct Header: View {
             Text(model.page == .monitor ? "Open Supervision" : model.page.rawValue)
                 .font(.system(size: 17, weight: .semibold))
             Spacer()
+            if model.page == .chat { ModelPicker() }
             if model.page == .chat && (!model.lines.isEmpty || !model.draft.isEmpty || model.attached != nil) {
                 RoundButton(glyph: "trash", title: "Clear conversation") { show = true }
                     .confirmationDialog("Clear this conversation?", isPresented: $show) {

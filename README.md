@@ -56,7 +56,7 @@ This preview has separate preferences and omits the transcript readers. It inclu
 1. **Monitor** shows recent activity and the actions most worth checking. Use **History** to scan older logs and supported archives. The saved scan is a snapshot. Use **Rescan** to update it.
 2. **Review** sorts by severity, then time. Filter by client and category, search for a project or action, or switch to newest first.
 3. **View session activity** shows the surrounding tool calls. On a historical event, **Read request from original log** asks the reader for the available excerpt. Delegated instructions are labeled separately.
-4. **Ask locally** for a second look. Selecting an event attaches it to the conversation. Remove the attachment to return to broader questions.
+4. **Ask locally** for a second look. Keep **Automatic**, pick a local Ollama model or use **Rules only**. Selecting an event attaches it to the conversation. Remove the attachment to return to broader questions.
 5. **Mark reviewed** changes your local queue. Reopen it under Reviewed. A different recorded outcome can bring the action back.
 
 | Shortcut | Action |
@@ -103,19 +103,38 @@ Rules run locally and can be inspected in [monitor.py](monitor.py). They recogni
 
 ## Local models
 
-The monitor, history, filters and rule-based summaries work without a model. For natural-language answers, start Ollama with a supported model already installed. Open **Agents** to check the detected model. The app checks the local model identity and memory tier. It never downloads weights.
+Open **Agents → Local model** (⌘,) or use the menu at the top of **Ask locally**. Your choice is saved on this Mac and applies to both chat and optional explanations of new flags. Monitoring, history and filtering always work without a model.
 
-| Installed memory | Eligible models, in addition to smaller options |
+| Choice | How it works |
+| --- | --- |
+| **Automatic** (default) | Chooses a recommended build already installed in Ollama that fits your Mac. If none qualifies, you get rule-based summaries. |
+| **Installed in Ollama** | Pick any locally verifiable chat model, including custom builds and aliases. The menu shows each model’s size on disk. |
+| **Rules only** | Summarizes recorded activity without running a model. Automatic explanations pause. |
+
+Start Ollama, then choose **Refresh local models** in the menu after installing or updating a model. Open Supervision never downloads weights. It checks for chat support and uses Ollama’s local-only route on this Mac. Cloud models and embedding-only models stay out of the list. If no models appear, check that your version of Ollama supports local-only requests.
+
+A manual choice saves the exact model name and build digest. If that build changes or disappears, the app falls back to rules until you select a model again or restore the original. Before switching, clear the conversation if you don’t want earlier messages included in your next question.
+
+<details>
+<summary>How Automatic chooses a model</summary>
+
+Automatic checks the exact builds listed in [LocalAdvisor.swift](LocalAdvisor.swift) in preference order. The model must fit within half the installed memory by file size. Smaller tiers are also eligible.
+
+| Installed memory | Additional eligible models |
 | --- | --- |
 | 8 GB | Qwen3 1.7B, Qwen3 0.6B, SmolLM2 360M |
 | 12 GB | Qwen3 8B |
 | 16 GB | Gemma 4 12B, Qwen3.5 9B |
 
-These are selection thresholds, not performance guarantees. Only the exact builds in [LocalAdvisor.swift](LocalAdvisor.swift) are accepted. If no compatible model answers, the app shows a rule-based summary. Automatic explanations are optional and off by default. They apply to recent flags. Historical scans do not automatically send the entire index to a model.
+Manual selection lets you go beyond these recommendations. Memory use and answer quality vary by model. Compare responses with the original session.
+
+</details>
+
+Automatic explanations are off by default. Turn them on separately in **Agents** for recent flags. Scanning history never sends the full index to a model.
 
 ## Contributing
 
-A useful detection test includes a fictional request, a matching tool call and an ordinary look-alike that should stay unflagged. Add a small test and run `sh test.sh` before opening a pull request. Use `sh test.sh --smoke` for an optional synthetic check against a running local model.
+A useful detection test includes a fictional request, a matching tool call and an ordinary look-alike that should stay unflagged. Add a small test and run `sh test.sh` before opening a pull request. Use `sh test.sh --smoke` to try Automatic with a fictional question. Use `sh test.sh --smoke-manual` to test an installed chat model outside the recommended list. Both optional checks require Ollama.
 
 **Please keep real transcripts, private paths, credentials and client details out of issues and pull requests.**
 
